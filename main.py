@@ -498,70 +498,122 @@ c3 = AND(q2, c2)
 q3_nxt = XOR(q3, c3)
 q3 = DFF(q3_nxt)
 
-not_q2 = NOT(q2)
-state_11 = AND(q3, not_q2, q1, q0)
-alarm_out = AND(state_11, key)
+                            on_release: app.reset_demo()
 
-not_en = NOT(en)
-always_one = OR(en, not_en)
-no_breach = NOT(alarm_out)
-status_ok = AND(always_one, no_breach)
-"""
-
-KV_LAYOUT = """
-MDScreen:
-    md_bg_color: 0.06, 0.08, 0.11, 1
-
-    MDBoxLayout:
-        orientation: "vertical"
-
-        MDTopAppBar:
-            title: "Anyms EDA Verifier"
-            elevation: 3
-            md_bg_color: 0.09, 0.13, 0.19, 1
-            right_action_items:
-                [["folder-open", lambda x: app.open_file_dialog()],
-                ["content-copy", lambda x: app.copy_report()],
-                ["share-variant", lambda x: app.share_report()]]
-
-        MDBottomNavigation:
-            id: bottom_nav
-            panel_color: 0.09, 0.13, 0.19, 1
-            text_color_active: 0.25, 0.85, 1.0, 1
+                        MDRaisedButton:
+                            id: run_btn
+                            text: "RUN FORMAL AUDIT"
+                            md_bg_color: 0.08, 0.62, 0.42, 1
+                            size_hint_x: 0.65
+                            on_release: app.start_audit()
 
             MDBottomNavigationItem:
-                name: "screen_editor"
-                text: "Circuit Netlist"
-                icon: "chip"
+                name: "screen_report"
+                text: "Audit Report"
+                icon: "file-document-check"
 
                 MDBoxLayout:
                     orientation: "vertical"
                     padding: dp(12)
-                    spacing: dp(10)
+                    spacing: dp(8)
 
-                    MDTextField:
-                        id: target_wire
-                        text: "alarm_out"
-                        hint_text: "Target Bug Wire (BMC Property)"
-                        mode: "rectangle"
-                        size_hint_y: None
-                        height: dp(56)
+                    MDSpinner:
+                        id: spinner
+                        size_hint: None, None
+                        size: dp(36), dp(36)
+                        pos_hint: {"center_x": 0.5}
+                        active: False
 
-                    MDTextField:
-                        id: netlist_editor
-                        multiline: True
-                        hint_text: "Paste ISCAS .bench Netlist or Import File..."
-                        mode: "rectangle"
-                        font_size: "13sp"
-                        size_hint_y: 1
+                    ScrollView:
+                        MDLabel:
+                            id: report_output
+                            text: "No audit run yet. Go to 'Circuit Netlist' and tap RUN FORMAL AUDIT."
+                            size_hint_y: None
+                            height: self.texture_size[1]
+                            theme_text_color: "Custom"
+                            text_color: 0.90, 0.96, 0.92, 1
+                            font_size: "13sp"
+"""
+class AnymsMobileEDAApp(MDApp):
+    def build(self):
+        self.theme_cls.material_style = "M2"
+        self.theme_cls.theme_style = "Dark"
+        self.theme_cls.primary_palette = "Teal"
+        self.root_widget = Builder.load_string(KV_LAYOUT)
+        self.root_widget.ids.netlist_editor.text = DEFAULT_BENCH
+        self.last_report = ""
+        return self.root_widget
 
-                    MDBoxLayout:
-                        orientation: "horizontal"
-                        size_hint_y: None
-                        height: dp(50)
-                        spacing: dp(10)
+    def reset_demo(self):
+        self.root_widget.ids.netlist_editor.text = DEFAULT_BENCH
+        self.root_widget.ids.target_wire.text = "alarm_out"
+        toast("Demo circuit restored.")
 
-                        MDRaisedButton:
-                            text: "RESET DEMO"
-                            md_bg_color: 0.25, 0.30, 0.38, 1
-                            size_hint_x: 0.35
+    def open_file_dialog(self):
+        if not HAS_PLYER:
+            toast("File picker unavailable; paste .bench text directly.")
+            return
+        try:
+            filechooser.open_file(on_selection=self._on_file_selected)
+        except Exception as e:
+            toast(f"File error: {e}")
+
+    def _on_file_selected(self, selection):
+        if selection:
+            path = selection[0]
+            try:
+                with open(path, "r", encoding="utf-8", errors="ignore") as f:
+                    self.root_widget.ids.netlist_editor.text = f.read()
+                toast(f"Loaded: {os.path.basename(path)}")
+            except Exception as e:
+                toast(f"Read failed: {e}")
+
+    def start_audit(self):
+        bench_txt = self.root_widget.ids.netlist_editor.text
+        target_w = self.root_widget.ids.target_wire.text
+        self.root_widget.ids.spinner.active = True
+        self.root_widget.ids.run_btn.disabled = True
+        self.root_widget.ids.report_output.text = "Running Formal SAT Solver & Miter ATPG..."
+        self.root_widget.ids.bottom_nav.switch_tab("screen_report")
+
+        threading.Thread(
+            target=self._worker_audit, args=(bench_txt, target_w), daemon=True
+        ).start()
+
+    def _worker_audit(self, bench_txt: str, target_w: str):
+        try:
+            res = run_full_mobile_verification(bench_txt, target_w)
+        except Exception as exc:
+            res = f"[VERIFICATION ERROR]\n{exc}"
+        Clock.schedule_once(lambda dt: self._finish_audit(res), 0)
+
+    def _finish_audit(self, result_text: str):
+        self.last_report = result_text
+        self.root_widget.ids.report_output.text = result_text
+        self.root_widget.ids.spinner.active = False
+        self.root_widget.ids.run_btn.disabled = False
+        toast("Formal Audit Completed.")
+
+    def copy_report(self):
+        if self.last_report:
+            Clipboard.copy(self.last_report)
+            toast("Report copied to clipboard.")
+        else:
+            toast("Run an audit first.")
+
+    def share_report(self):
+        if not self.last_report:
+            toast("Run an audit first.")
+            return
+        if HAS_PLYER:
+            try:
+                share.share(title="Anyms EDA Audit Report", text=self.last_report)
+                return
+            except Exception:
+                pass
+        Clipboard.copy(self.last_report)
+        toast("Report copied to clipboard for sharing.")
+
+
+if __name__ == "__main__":
+    AnymsMobileEDAApp().run()
